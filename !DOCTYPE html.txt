@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>5S Champions Hub</title>
+    <link rel="icon" type="image/png" href="favicon.png">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns"></script>
+    <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.1/build/qrcode.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jsqr/dist/jsQR.js"></script>
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+        .sidebar { transition: transform 0.3s ease-in-out; }
+        .sidebar-hidden { transform: translateX(-100%); }
+        .modal-enter { animation: fadeIn 0.3s ease-out forwards; }
+        .modal-leave { animation: fadeOut 0.3s ease-in forwards; }
+        @keyframes fadeIn { from { opacity: 0; transform: scale(0.95); } to { opacity: 1; transform: scale(1); } }
+        @keyframes fadeOut { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(0.95); } }
+        details > summary { list-style: none; }
+        details > summary::-webkit-details-marker { display: none; }
+        details > summary::before { 
+            content: '►';
+            margin-right: 0.5rem;
+            transition: transform 0.2s;
+        }
+        details[open] > summary::before {
+            transform: rotate(90deg);
+        }
+    </style>
+</head>
+<body class="bg-slate-100">
+
+    <div id="app-container">
+        <!-- App content will be rendered here -->
+    </div>
+
+    <script type="module">
+        // Firebase Imports
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, collection, addDoc, getDocs, query, where, serverTimestamp, updateDoc, deleteDoc, onSnapshot, orderBy, writeBatch, increment, limit } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getStorage, ref, uploadBytes, getDownloadURL, deleteObject } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js";
+        
+        // --- App State ---
+        let app, auth, db, storage;
+        let userId = null, displayName = '', userRole = '', userDepartment = '', userSubDepartment = '';
+        let departmentChart = null;
+        let videoStream = null;
+        let notificationUnsubscribe = null;
+        let isAuthReady = false;
+
+        const pages = {
+            LOGIN: 'login',
+            VISITOR_DASHBOARD: 'visitor-dashboard',
+            MEMBER_DASHBOARD: 'member-dashboard',
+            ADMIN_DASHBOARD: 'admin-dashboard',
+            PROFILE: 'profile',
+            SUBMIT_5S: 'submit-5s',
+            LEADERBOARD: 'leaderboard',
+            MANAGE_USERS: 'manage-users',
+            NOTIFICATIONS: 'notifications',
+            TASKS: 'tasks',
+            MANAGE_EVENTS: 'manage-events',
+            EVENTS_AGENDA: 'events-agenda',
+            REPORTS: 'reports',
+            CONDUCT_AUDIT: 'conduct-audit',
+            VIEW_AUDITS: 'view-audits',
+            MANAGE_RESOURCES: 'manage-resources', 
+            VIEW_RESOURCES: 'view-resources',
+            MANAGE_ANNOUNCEMENTS: 'manage-announcements'
+        };
+
+        const firebaseConfig = {
+          apiKey: "AIzaSyCAh6i2X9I2_pcy6XXPpBJl2CK9gkX8rDc",
+          authDomain: "fir-centre.firebaseapp.com",
+          projectId: "fir-centre",
+          storageBucket: "fir-centre.appspot.com",
+          messagingSenderId: "515812377261",
+          appId: "1:515812377261:web:ac0ca9cc7058db26c53c24",
+          measurementId: "G-3XK4WVXB5E"
+        };
+        const apiKey = "PASTE_YOUR_GOOGLE_AI_API_KEY_HERE"; 
+        
+        // --- Initialization ---
+        const initApp = () => {
+            const container = document.getElementById('app-container');
+            if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
+                container.innerHTML = `<div class="p-8 text-center bg-red-100 text-red-700 rounded-lg m-4">
+                    <h2 class="font-bold text-xl mb-2">Configuration Error</h2>
+                    <p>Firebase configuration is missing. Please add your project credentials in the script to initialize the application.</p>
+                </div>`;
+                return;
+            }
+
+            try {
+                app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+                storage = getStorage(app);
+                
+                onAuthStateChanged(auth, async (user) => {
+                    isAuthReady = true;
+                    if (user) {
+                        userId = user.uid;
+                        const userDoc = await getDoc(doc(db, 'users', userId));
+                        if (userDoc.exists()) {
+                            const userData = userDoc.data();
+                            displayName = userData.name;
+                            userRole = userData.role;
+                            userDepartment = userData.department;
+                            userSubDepartment = userData.subDepartment;
+                            
+                            listenForNotifications();
+
+                            const currentHash = window.location.hash.substring(1);
+                            if(Object.values(pages).includes(currentHash) && currentHash !== pages.LOGIN) {
+                                navigateTo(currentHash);
+                            } else {
+                                switch(userRole) {
+                                    case 'admin': navigateTo(pages.ADMIN_DASHBOARD); break;
+                                    case 'member': navigateTo(pages.MEMBER_DASHBOARD); break;
+                                    default: navigateTo(pages.VISITOR_DASHBOARD);
+                                }
+                            }
+                        } else {
+                             await setDoc(doc(db, 'users', user.uid), { name: user.email.split('@')[0], department: 'N/A', subDepartment: 'N/A', phone: '', role: 'member', joined: serverTimestamp(), points: 0 });
+                             navigateTo(pages.MEMBER_DASHBOARD);
+                        }
+                    } else {
+                        userId = null;
+                        displayName = '';
+                        userRole = '';
+                        userDepartment = '';
+                        if(notificationUnsubscribe) notificationUnsubscribe();
+                        navigateTo(pages.VISITOR_DASHBOARD);
+                    }
+                });
+            } catch(e) {
+                console.error("Firebase initialization failed:", e);
+                container.innerHTML = `<div class="p-8 text-red-600 bg-red-100">Error: Could not connect to the services. Please check your Firebase configuration and network connection.</div>`;
+            }
+        };
+
+        // --- Navigation & Routing ---
+        const navigateTo = (page) => {
+            const container = document.getElementById('app-container');
+            window.location.hash = page;
+            
+            const renderMap = {
+                [pages.LOGIN]: renderLoginPage,
+                [pages.VISITOR_DASHBOARD]: renderVisitorDashboard,
+                [pages.MEMBER_DASHBOARD]: renderMemberDashboard,
+                [pages.ADMIN_DASHBOARD]: renderAdminDashboard,
+                [pages.PROFILE]: renderProfilePage,
+                [pages.SUBMIT_5S]: renderSubmit5SPage,
+                [pages.LEADERBOARD]: renderLeaderboardPage,
+                [pages.MANAGE_USERS]: renderManageUsersPage,
+                [pages.NOTIFICATIONS]: renderNotificationsPage,
+                [pages.TASKS]: renderTasksPage,
+                [pages.MANAGE_EVENTS]: renderManageEventsPage,
+                [pages.EVENTS_AGENDA]: renderEventsAgendaPage,
+                [pages.REPORTS]: renderReportsPage,
+                [pages.CONDUCT_AUDIT]: renderConductAuditPage,
+                [pages.VIEW_AUDITS]: renderViewAuditsPage,
+                [pages.MANAGE_RESOURCES]: renderManageResourcesPage,
+                [pages.VIEW_RESOURCES]: renderViewResourcesPage,
+                [pages.MANAGE_ANNOUNCEMENTS]: renderManageAnnouncementsPage
+            };
+
+            container.innerHTML = (renderMap[page] || renderVisitorDashboard)();
+            
+            const postRenderActions = {
+                [pages.VISITOR_DASHBOARD]: () => { fetchAndDisplayDepartmentPerformance(); fetchAndDisplayVisitorAnnouncements(); fetchAndDisplayVisitorEvents(); fetchAndDisplayVisitorLeaderboard(); },
+                [pages.ADMIN_DASHBOARD]: () => { fetchPendingSubmissions(); fetchApprovedSubmissions(); fetchPendingTasksAdmin(); fetchApprovedTasksAdmin(); fetchAndDisplayDashboardAnnouncements(); },
+                [pages.MEMBER_DASHBOARD]: () => { fetchAndDisplayMemberActivities(); fetchRecentlyAssignedTasks(); fetchAndDisplayDashboardEvents(); fetchAndDisplayMemberAnnouncements(); },
+                [pages.PROFILE]: populateProfileForm,
+                [pages.LEADERBOARD]: fetchAndDisplayLeaderboard,
+                [pages.MANAGE_USERS]: fetchAndDisplayAllUsers,
+                [pages.NOTIFICATIONS]: fetchAndDisplayNotifications,
+                [pages.MANAGE_ANNOUNCEMENTS]: fetchAndDisplayAdminAnnouncements,
+                [pages.TASKS]: () => { if (userRole === 'admin') { fetchAndPopulateUsersForTask(); } fetchAndDisplayTasks(); },
+                [pages.MANAGE_EVENTS]: fetchAndDisplayAdminEvents,
+                [pages.EVENTS_AGENDA]: fetchAndDisplayAgendaEvents,
+                [pages.REPORTS]: () => {},
+                [pages.CONDUCT_AUDIT]: fetchDepartmentsForAudit,
+                [pages.VIEW_AUDITS]: fetchAndDisplayAudits,
+                [pages.MANAGE_RESOURCES]: fetchAndDisplayAdminResources,
+                [pages.VIEW_RESOURCES]: fetchAndDisplayMemberResources
+            };
+
+            if (postRenderActions[page]) postRenderActions[page]();
+        };
+        
+        window.addEventListener('hashchange', () => {
+            const page = window.location.hash.substring(1);
+            if (Object.values(pages).includes(page)) {
+                navigateTo(page);
+            } else {
+                navigateTo(pages.VISITOR_DASHBOARD);
+            }
+        });
+
+        // --- UI Rendering ---
+        const getMemberMenuItems = () => [
+            { name: 'Dashboard', page: pages.MEMBER_DASHBOARD, icon: 'M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z' },
+            { name: 'Weekly 5S Report', page: pages.SUBMIT_5S, icon: 'M3 4.5A1.5 1.5 0 014.5 3h15A1.5 1.5 0 0121 4.5v15a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 19.5v-15z' },
+            { name: 'Tasks', page: pages.TASKS, icon: 'M11.25 4.53L15.47 9l-6.4 6.4H4.53v-4.53L11.25 4.53zM12 5.47L6.47 11H5.47v-1L11 5.47 12 5.47z' },
+            { name: 'Conduct Audit', page: pages.CONDUCT_AUDIT, icon: 'M4.5 3A1.5 1.5 0 003 4.5v15A1.5 1.5 0 004.5 21h15a1.5 1.5 0 001.5-1.5v-15A1.5 1.5 0 0019.5 3h-15z' },
+            { name: 'Leaderboard', page: pages.LEADERBOARD, icon: 'M4.5 3A1.5 1.5 0 003 4.5v15A1.5 1.5 0 004.5 21h15a1.5 1.5 0 001.5-1.5v-15A1.5 1.5 0 0019.5 3h-15z' },
+            { name: 'Events Agenda', page: pages.EVENTS_AGENDA, icon: 'M4.5 3A1.5 1.5 0 003 4.5v15A1.5 1.5 0 004.5 21h15a1.5 1.5 0 001.5-1.5v-15A1.5 1.5 0 0019.5 3h-15z' },
+            { name: 'Resources', page: pages.VIEW_RESOURCES, icon: 'M4.5 3A1.5 1.5 0 003 4.5v15A1.5 1.5 0 004.5 21h15a1.5 1.5 0 001.5-1.5v-15A1.5 1.5 0 0019.5 3h-15z' },
+            { name: 'Profile', page: pages.PROFILE, icon: 'M12 12a5 5 0 110-10 5 5 0 010 10zm0-1.5a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM12 13.5c-3.04 0-5.5 2.46-5.5 5.5v1h11v-1c0-3.04-2.46-5.5-5.5-5.5z' },
+        ];
+        
+        const getAdminMenuItems = () => [
+            { name: 'Dashboard', page: pages.ADMIN_DASHBOARD, icon: 'M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z' },
+            { name: 'Manage Users', page: pages.MANAGE_USERS, icon: 'M12 12a5 5 0 110-10 5 5 0 010 10zm0-1.5a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM12 13.5c-3.04 0-5.5 2.46-5.5 5.5v1h11v-1c0-3.04-2.46-5.5-5.5-5.5z' },
+            { name: 'View Audits', page: pages.VIEW_AUDITS, icon: 'M4.5 3A1.5 1.5 0 003 4.5v15A1.5 1.5 0 004.5 21h15a1.5 1.5 0 001.5-1.5v-15A1.5 1.5 0 0019.5 3h-15z' },
+            { name: 'Manage Announcements', page: pages.MANAGE_ANNOUNCEMENTS, icon: 'M11 5a6 6 0 100 12 6 6 0 000-12z' },
+            { name: 'Tasks', page: pages.TASKS, icon: 'M11.25 4.53L15.47 9l-6.4 6.4H4.53v-4.53L11.25 4.53zM12 5.47L6.47 11H5.47v-1L11 5.47 12 5.47z' },
+            { name: 'Manage Events', page: pages.MANAGE_EVENTS, icon: 'M4.5 3A1.5 1.5 0 003 4.5v15A1.5 1.5 0 004.5 21h15a1.5 1.5 0 001.5-1.5v-15A1.5 1.5 0 0019.5 3h-15z' },
+            { name: 'Manage Resources', page: pages.MANAGE_RESOURCES, icon: 'M4.5 3A1.5 1.5 0 003 4.5v15A1.5 1.5 0 004.5 21h15a1.5 1.5 0 001.5-1.5v-15A1.5 1.5 0 0019.5 3h-15z' },
+            { name: 'Reports', page: pages.REPORTS, icon: 'M4.5 3A1.5 1.5 0 003 4.5v15A1.5 1.5 0 004.5 21h15a1.5 1.5 0 001.5-1.5v-15A1.5 1.5 0 0019.5 3h-15z' },
+            { name: 'Profile', page: pages.PROFILE, icon: 'M12 12a5 5 0 110-10 5 5 0 010 10zm0-1.5a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM12 13.5c-3.04 0-5.5 2.46-5.5 5.5v1h11v-1c0-3.04-2.46-5.5-5.5-5.5z' },
+        ];
+
+        const renderLayout = (content, menuItems = []) => `
+            <div class="flex h-screen">
+                <div id="sidebar" class="sidebar bg-slate-800 text-white w-64 space-y-6 py-7 px-2 absolute inset-y-0 left-0 transform md:relative md:translate-x-0 -translate-x-full transition-transform duration-200 ease-in-out z-30">
+                    <a href="#" class="text-white flex items-center space-x-2 px-4">
+                        <img src="favicon.png" alt="Logo" class="w-8 h-8 rounded-lg">
+                        <span class="text-2xl font-extrabold">Champions Hub</span>
+                    </a>
+                    <nav>
+                        ${menuItems.map(item => `<a href="#${item.page}" class="flex items-center space-x-3 py-2.5 px-4 rounded transition duration-200 hover:bg-slate-700"><svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="${item.icon}" /></svg><span>${item.name}</span></a>`).join('')}
+                    </nav>
+                     <div class="absolute bottom-4 left-4 right-4">
+                        <button onclick="app.logoutUser()" class="w-full bg-red-500 hover:bg-red-600 text-white font-bold py-2 px-4 rounded flex items-center justify-center space-x-2">
+                          <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M15.75 8.25L15 9l3.75 3.75H4.5v1.5h14.25L15 18l.75.75L20.25 12 15.75 8.25zM8.25 4.5h-3A1.5 1.5 0 003.75 6v12A1.5 1.5 0 005.25 19.5h3V18h-3V6h3V4.5z"/></svg>
+                          <span>Logout</span>
+                        </button>
+                    </div>
+                </div>
+                <div class="flex-1 flex flex-col overflow-hidden">
+                    <header class="bg-white shadow-md p-4 flex justify-between items-center">
+                        <button class="md:hidden" onclick="app.toggleSidebar()">
+                            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16m-7 6h7"></path></svg>
+                        </button>
+                        <h1 class="text-xl font-semibold text-gray-700">${displayName ? `Welcome, ${displayName}!` : '5S Champions Hub'}</h1>
+                        <div id="notification-bell"></div>
+                    </header>
+                    <main class="flex-1 overflow-x-hidden overflow-y-auto bg-slate-100">
+                        ${content}
+                    </main>
+                </div>
+            </div>
+        `;
+        
+        const renderLoginPage = () => `
+            <div class="min-h-screen flex items-center justify-center bg-gradient-to-br from-teal-50 to-cyan-100 p-4">
+                <div class="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
+                    <div class="text-center mb-6">
+                        <img src="favicon.png" alt="Logo" class="w-16 h-16 mx-auto mb-4 rounded-xl object-cover">
+                        <h1 class="text-2xl font-bold text-slate-800">Champions Hub</h1>
+                        <p id="auth-form-title" class="text-slate-600">Login to Your Account</p>
+                    </div>
+                    <form id="login-form" onsubmit="app.handleAuthForm(event)" data-form-type="login">
+                        <div class="space-y-4 mb-4">
+                            <input type="email" name="email" placeholder="Email" required class="w-full p-3 border rounded-lg focus:ring-2 focus:ring-teal-500 focus:border-transparent">
+                            <input type="password" name="password" placeholder="Password" required class="w-full p-3 border rounded-lg focus:ring-2 focus:ring-teal-500 focus:border-transparent">
+                        </div>
+                        <button type="submit" class="w-full bg-teal-600 hover:bg-teal-700 text-white p-3 rounded-lg font-medium transition">Login</button>
+                    </form>
+                    <form id="register-form" onsubmit="app.handleAuthForm(event)" data-form-type="register" class="hidden">
+                        <div class="space-y-4 mb-4">
+                            <input type="text" name="name" placeholder="Full Name" required class="w-full p-3 border rounded-lg focus:ring-2 focus:ring-teal-500 focus:border-transparent">
+                            <select id="register-department" name="department" required class="w-full p-3 border rounded-lg bg-white focus:ring-2 focus:ring-teal-500 focus:border-transparent" onchange="app.updateSubDepartments(this.value, 'register-sub-department')">
+                                <option value="">Select Department</option>
+                            </select>
+                            <select id="register-sub-department" name="sub-department" required class="w-full p-3 border rounded-lg bg-white focus:ring-2 focus:ring-teal-500 focus:border-transparent" disabled>
+                                <option value="">Select Department First</option>
+                            </select>
+                            <input type="tel" name="phone" placeholder="Phone Number (optional)" class="w-full p-3 border rounded-lg focus:ring-2 focus:ring-teal-500 focus:border-transparent">
+                            <input type="email" name="email" placeholder="Email" required class="w-full p-3 border rounded-lg focus:ring-2 focus:ring-teal-500 focus:border-transparent">
+                            <input type="password" name="password" placeholder="Password (min. 6 characters)" required class="w-full p-3 border rounded-lg focus:ring-2 focus:ring-teal-500 focus:border-transparent">
+                        </div>
+                        <button type="submit" class="w-full bg-green-600 hover:bg-green-700 text-white p-3 rounded-lg font-medium transition">Create Account</button>
+                    </form>
+                    <p id="toggle-auth-link" class="text-sm text-center mt-4 cursor-pointer text-slate-600" onclick="app.toggleAuthForm()">
+                        Need an account? <strong>Register here.</strong>
+                    </p>
+                    <p class="text-xs text-center mt-4 text-gray-500">
+                        <a href="#${pages.VISITOR_DASHBOARD}" class="hover:underline">Continue as Visitor</a>
+                    </p>
+                </div>
+            </div>`;
+  
+        const renderVisitorDashboard = () => `
+            <div class="bg-slate-100">
+                <header class="bg-white shadow">
+                    <div class="container mx-auto px-6 py-4 flex justify-between items-center">
+                        <div class="flex items-center space-x-2">
+                            <img src="favicon.png" alt="Logo" class="w-10 h-10 rounded-lg">
+                            <h1 class="text-2xl font-bold text-slate-800">5S Champions Hub</h1>
+                        </div>
+                        <a href="#${pages.LOGIN}" class="bg-teal-600 text-white px-4 py-2 rounded-lg hover:bg-teal-700 transition">Champion Login</a>
+                    </div>
+                </header>
+                <main class="container mx-auto p-4 md:p-8">
+                    <h2 class="text-3xl font-bold text-slate-800 mb-2">Department Performance</h2>
+                    <p class="text-slate-600 mb-6">Live metrics on 5S, Task Completion, and Event attendance. Click a bar for details.</p>
+                    <div class="bg-white p-6 rounded-xl shadow-lg mb-8" style="height: 50vh;">
+                        <canvas id="department-performance-chart"></canvas>
+                    </div>
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                        <div class="lg:col-span-2">
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
+                                <div id="visitor-announcements">
+                                    <h3 class="text-2xl font-bold text-slate-800 mb-4">Announcements</h3>
+                                    <div class="space-y-4">${getSkeletonLoader(2)}</div>
+                                </div>
+                                <div id="visitor-events">
+                                    <h3 class="text-2xl font-bold text-slate-800 mb-4">Upcoming Events</h3>
+                                    <div class="space-y-4">${getSkeletonLoader(2)}</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="bg-white p-6 rounded-xl shadow-lg">
+                            <h3 class="text-xl font-semibold mb-4 text-slate-800">Top Champions</h3>
+                            <div id="visitor-leaderboard-list" class="space-y-4">${getSkeletonLoader(5)}</div>
+                            <button onclick="app.navigateTo('${pages.LEADERBOARD}')" class="w-full mt-4 bg-teal-100 text-teal-800 hover:bg-teal-200 font-semibold py-2 px-4 rounded-lg transition">
+                                View Full Leaderboard
+                            </button>
+                        </div>
+                    </div>
+                </main>
+                <div id="department-drilldown-modal" class="hidden fixed inset-0 z-50 bg-black bg-opacity-60 flex items-center justify-center p-4 modal-enter">
+                  <div class="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-4xl max-h-[90vh] overflow-y-auto">
+                    <div class="flex justify-between items-center mb-4">
+                      <h3 id="drilldown-dept-name" class="text-2xl font-bold text-slate-800">Performance Breakdown</h3>
+                      <button onclick="app.hideDepartmentDrilldown()" class="text-gray-500 hover:text-gray-800 text-3xl font-bold">&times;</button>
+                    </div>
+                    <div id="drilldown-content" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                        <!-- Content will be loaded here -->
+                    </div>
+                  </div>
+                </div>
+            </div>`;
+
+        const renderMemberDashboard = () => renderLayout(`
+            <div class="p-4 md:p-8">
+                <h2 class="text-3xl font-bold text-slate-800">Member Dashboard</h2>
+                <p class="text-slate-600 mb-6">Your personal 5S activity hub.</p>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    <div class="md:col-span-2 space-y-6">
+                        <div class="bg-white p-6 rounded-xl shadow-lg">
+                            <h3 class="font-bold text-xl mb-4">My Recent 5S Submissions</h3>
+                            <div id="member-activities-list" class="space-y-3">${getSkeletonLoader(2)}</div>
+                        </div>
+                         <div class="bg-white p-6 rounded-xl shadow-lg">
+                            <h3 class="font-bold text-xl mb-4">Announcements</h3>
+                            <div id="member-announcements-list" class="space-y-3">${getSkeletonLoader(1)}</div>
+                        </div>
+                    </div>
+                    <div class="space-y-6">
+                        <div class="bg-white p-6 rounded-xl shadow-lg">
+                            <h3 class="font-bold text-xl mb-4">Assigned Tasks</h3>
+                            <div id="assigned-tasks-list" class="space-y-2">${getSkeletonLoader(2)}</div>
+                        </div>
+                        <div class="bg-white p-6 rounded-xl shadow-lg">
+                            <h3 class="font-bold text-xl mb-4">Upcoming Events</h3>
+                            <div id="dashboard-events-list" class="space-y-3">${getSkeletonLoader(1)}</div>
+                        </div>
+                    </div>
+                </div>
+            </div>`, getMemberMenuItems());
+
+        const renderAdminDashboard = () => renderLayout(`
+            <div class="p-4 md:p-8">
+                <h2 class="text-3xl font-bold text-slate-800">Admin Dashboard</h2>
+                <p class="text-slate-600 mb-6">Oversee and manage all 5S activities.</p>
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div>
+                        <div class="bg-white p-6 rounded-xl shadow-lg">
+                            <h3 class="font-bold text-xl mb-4">Pending Weekly 5S Reports</h3>
+                            <div id="pending-submissions" class="space-y-4">${getSkeletonLoader(2)}</div>
+                        </div>
+                        <div class="bg-white p-6 rounded-xl shadow-lg mt-6">
+                            <h3 class="font-bold text-xl mb-4">Recently Approved Reports</h3>
+                            <div id="approved-submissions" class="space-y-4">${getSkeletonLoader(2)}</div>
+                        </div>
+                    </div>
+                    <div>
+                        <div class="bg-white p-6 rounded-xl shadow-lg">
+                            <h3 class="font-bold text-xl mb-4">Pending Task Completions</h3>
+                            <div id="pending-tasks-admin" class="space-y-4">${getSkeletonLoader(2)}</div>
+                        </div>
+                        <div class="bg-white p-6 rounded-xl shadow-lg mt-6">
+                            <h3 class="font-bold text-xl mb-4">Recently Approved Tasks</h3>
+                            <div id="approved-tasks-admin" class="space-y-4">${getSkeletonLoader(2)}</div>
+                        </div>
+                    </div>
+                    <div class="lg:col-span-2 bg-white p-6 rounded-xl shadow-lg mt-6">
+                        <h3 class="font-bold text-xl mb-4">Recent Announcements</h3>
+                        <div id="admin-announcements-list" class="space-y-4">${getSkeletonLoader(2)}</div>
+                    </div>
+                </div>
+            </div>`, getAdminMenuItems());
+        
+        const renderProfilePage = () => renderLayout(`<div class="p-4 md:p-8"><h2 class="text-3xl font-bold text-slate-800">My Profile</h2><p class="text-slate-600 mb-6">Update your personal information.</p><div class="bg-white p-6 rounded-xl shadow-lg max-w-lg mx-auto"><form onsubmit="app.updateMyProfile(event)" class="space-y-4"><input type="text" id="profile-name" placeholder="Full Name" required class="w-full p-2 border rounded-lg"><select id="profile-department" name="department" required class="w-full p-3 border rounded-lg bg-white" onchange="app.updateSubDepartments(this.value, 'profile-sub-department')"></select><select id="profile-sub-department" name="sub-department" required class="w-full p-3 border rounded-lg bg-white" disabled></select><input type="tel" id="profile-phone" placeholder="Phone Number" class="w-full p-2 border rounded-lg"><button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white p-3 rounded-lg transition">Update Profile</button></form></div></div>`, userRole === 'admin' ? getAdminMenuItems() : getMemberMenuItems());
+        const renderSubmit5SPage = () => renderLayout(`<div class="p-4 md:p-8"><h2 class="text-3xl font-bold text-slate-800">Submit Weekly 5S Report</h2><p class="text-slate-600 mb-6">Showcase your improvements across all 5S stages for the week.</p><div class="bg-white p-6 rounded-xl shadow-lg max-w-4xl mx-auto"><form onsubmit="app.submit5SActivity(event)" class="space-y-6">${['Sort','Set in Order','Shine','Standardize','Sustain'].map(stage => { const stageId = stage.toLowerCase().replace(/\s/g, '-'); return `<div class="p-4 border rounded-lg bg-slate-50"><h3 class="font-semibold text-lg mb-2 text-slate-700">${stage}</h3><div class="grid grid-cols-1 md:grid-cols-2 gap-4"><div><label class="block text-sm font-medium text-gray-700 mb-1">Before Photo</label><input type="file" id="${stageId}-before-photo" accept="image/*" required capture="environment" onchange="app.handlePhotoSelection(this, '${stageId}-before-preview')" class="w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100"><div id="${stageId}-before-preview" class="mt-2 flex flex-wrap gap-2"></div></div><div><label class="block text-sm font-medium text-gray-700 mb-1">After Photo</label><input type="file" id="${stageId}-after-photo" accept="image/*" required capture="environment" onchange="app.handlePhotoSelection(this, '${stageId}-after-preview')" class="w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100"><div id="${stageId}-after-preview" class="mt-2 flex flex-wrap gap-2"></div></div></div><div class="mt-4"><label class="block text-sm font-medium text-gray-700 mb-1">Notes / Description</label><textarea id="${stageId}-notes" rows="3" required class="w-full p-2 border rounded-lg"></textarea></div></div>`; }).join('')}<button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white p-3 rounded-lg transition font-semibold">Submit Report for AI Scoring</button></form></div></div>`, getMemberMenuItems());
+        const renderLeaderboardPage = () => renderLayout(`<div class="p-4 md:p-8"><h2 class="text-3xl font-bold text-slate-800">Leaderboard</h2><p class="text-slate-600 mb-6">Top 5S Champions ranking.</p><div id="leaderboard-content" class="bg-white p-6 rounded-xl shadow-lg">${getSkeletonLoader(5)}</div></div>`, userRole === 'admin' ? getAdminMenuItems() : getMemberMenuItems());
+        const renderManageUsersPage = () => renderLayout(`<div class="p-4 md:p-8"><h2 class="text-3xl font-bold text-slate-800">Manage Users</h2><p class="text-slate-600 mb-6">View, edit roles, or remove users.</p><div id="users-list" class="bg-white p-6 rounded-xl shadow-lg">${getSkeletonLoader(4)}</div></div>`, getAdminMenuItems());
+        const renderManageAnnouncementsPage = () => renderLayout(`<div class="p-4 md:p-8"><h2 class="text-3xl font-bold text-slate-800">Manage Announcements</h2><p class="text-slate-600 mb-6">Create and manage site-wide announcements.</p><div class="bg-white p-6 rounded-xl shadow-lg max-w-lg mx-auto mb-8"><h3 class="font-bold text-xl mb-4">Create New Announcement</h3><form onsubmit="app.submitAnnouncement(event)" class="space-y-4"><input type="text" id="announcement-title" placeholder="Title" required class="w-full p-2 border rounded-lg"><textarea id="announcement-content" placeholder="Content..." rows="4" required class="w-full p-2 border rounded-lg"></textarea><button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white p-3 rounded-lg transition">Post Announcement</button></form></div><div id="all-announcements-list" class="space-y-4"></div></div>`, getAdminMenuItems());
+        const renderNotificationsPage = () => renderLayout(`<div class="p-4 md:p-8"><h2 class="text-3xl font-bold text-slate-800">Notifications</h2><p class="text-slate-600 mb-6">Your recent updates and alerts.</p><div id="notifications-list" class="space-y-4">${getSkeletonLoader(3)}</div></div>`, getMemberMenuItems());
+        const renderTasksPage = () => renderLayout(`<div class="p-4 md:p-8"><h2 class="text-3xl font-bold text-slate-800">Task Management</h2><p class="text-slate-600 mb-6">${userRole === 'admin' ? 'Assign and track tasks for all champions.' : 'View and complete your assigned tasks.'}</p>${userRole === 'admin' ? `<div class="bg-white p-6 rounded-xl shadow-lg max-w-lg mx-auto mb-8"><h3 class="font-bold text-xl mb-4">Assign New Task</h3><form onsubmit="app.submitTaskAssignment(event)"><div class="grid grid-cols-1 md:grid-cols-2 gap-4"><div class="space-y-4"><input type="text" id="task-title" placeholder="Task Title" required class="w-full p-2 border rounded-lg"><select id="task-assignee" required class="w-full p-2 border rounded-lg bg-white"><option value="">Assign to...</option></select></div><div class="space-y-4"><input type="date" id="task-due-date" required class="w-full p-2 border rounded-lg"><select id="task-priority" required class="w-full p-2 border rounded-lg bg-white"><option value="Low">Low</option><option value="Medium">Medium</option><option value="High">High</option></select></div></div><textarea id="task-description" placeholder="Description..." rows="3" required class="w-full p-2 border rounded-lg mt-4"></textarea><div><label class="block text-sm font-medium text-gray-700 mb-1">Attachment (Optional)</label><input type="file" id="task-attachment" class="w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0"></div><button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white p-3 rounded-lg transition mt-4">Assign Task</button></form></div>` : ''}<div id="tasks-board" class="mt-8">${getSkeletonLoader(5)}</div></div>`, userRole === 'admin' ? getAdminMenuItems() : getMemberMenuItems());
+        const renderManageEventsPage = () => renderLayout(`<div class="p-4 md:p-8"><h2 class="text-3xl font-bold text-slate-800">Manage Events</h2><p class="text-slate-600 mb-6">Create, schedule, and delete all company events.</p><div class="grid grid-cols-1 lg:grid-cols-3 gap-8"><div class="lg:col-span-1 bg-white p-6 rounded-xl shadow-lg"><h3 class="text-xl font-semibold mb-4 text-slate-800">Create New Event</h3><form onsubmit="app.submitEvent(event)" class="space-y-4"><div><label class="block text-sm font-medium">Title</label><input type="text" id="event-title" required class="w-full p-2 border rounded-lg"></div><div><label class="block text-sm font-medium">Category</label><select id="event-category" required class="w-full p-2 border bg-white rounded-lg"><option>Training</option><option>Audit</option><option>Gotong Royong</option><option>Implementation Focus</option><option>General</option></select></div><div><label class="block text-sm font-medium">Date</label><input type="date" id="event-date" required class="w-full p-2 border rounded-lg"></div><div><label class="block text-sm font-medium">Details / Location</label><textarea id="event-details" rows="3" required class="w-full p-2 border rounded-lg"></textarea></div><button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white p-3 rounded-lg transition">Create Event</button></form></div><div class="lg:col-span-2"><h3 class="text-xl font-semibold mb-4 text-slate-800">Upcoming Events</h3><div id="admin-events-list" class="space-y-4">${getSkeletonLoader(3)}</div></div></div></div>`, getAdminMenuItems());
+        const renderEventsAgendaPage = () => renderLayout(`<div class="p-4 md:p-8 max-w-4xl mx-auto"><div class="text-center mb-8"><h1 class="text-3xl font-bold text-slate-800">Events Agenda</h1><p class="text-slate-600 mt-2">A schedule of all 5S activities and training sessions.</p></div><div id="events-agenda-list" class="space-y-12">${getSkeletonLoader(3)}</div></div>`, getMemberMenuItems());
+        const renderReportsPage = () => renderLayout(`<div class="p-4 md:p-8"><h2 class="text-3xl font-bold text-slate-800">AI-Powered Reports</h2><p class="text-slate-600 mb-6">Generate insights on 5S activities.</p><div class="grid grid-cols-1 md:grid-cols-2 gap-6"><div class="bg-white p-6 rounded-xl shadow-lg"><h3 class="font-bold text-xl mb-4">Weekly 5S Summary</h3><p class="text-sm text-slate-500 mb-4">Get a summary of all approved 5S submissions from the last 7 days.</p><button onclick="app.generateAiWeeklyReport()" class="bg-indigo-600 hover:bg-indigo-700 text-white p-2 rounded-lg transition w-full">Generate Weekly Report</button></div><div class="bg-white p-6 rounded-xl shadow-lg"><h3 class="font-bold text-xl mb-4">Departmental Hotspot Analysis</h3><p class="text-sm text-slate-500 mb-4">Identify the 5S stages where departments are struggling or excelling.</p><button onclick="app.generateAiHotspotReport()" class="bg-purple-600 hover:bg-purple-700 text-white p-2 rounded-lg transition w-full">Generate Hotspot Report</button></div></div><div id="report-output" class="bg-white p-6 mt-6 rounded-xl shadow-lg hidden"><div class="flex justify-between items-center"><h3 class="font-bold text-xl mb-4">Generated Report</h3><div><button id="print-report-btn" onclick="app.printReport()" class="text-sm p-2 bg-slate-200 rounded-lg hover:bg-slate-300">Print</button><button id="download-report-btn" onclick="app.downloadReport()" class="text-sm p-2 bg-slate-200 rounded-lg hover:bg-slate-300 ml-2">Download</button></div></div><div id="report-content" class="prose max-w-none mt-4"></div></div></div>`, getAdminMenuItems());
+        const renderConductAuditPage = () => renderLayout(`<div class="p-4 md:p-8"><h2 class="text-3xl font-bold text-slate-800">Conduct 5S Audit</h2><p class="text-slate-600 mb-6">Perform a cross-departmental audit with AI scoring and your own assessment.</p><div class="bg-white p-6 rounded-xl shadow-lg max-w-4xl mx-auto"><form onsubmit="app.submitAudit(event)" class="space-y-6"><div><div class="grid grid-cols-1 md:grid-cols-3 gap-4"><label class="block text-sm font-medium">Department<select id="audit-department" required class="mt-1 w-full p-2 border rounded-lg bg-white" onchange="app.updateSubDepartments(this.value, 'audit-sub-department'); app.populateZones('audit-zone', true);"></select></label><label class="block text-sm font-medium">Sub-Dept<select id="audit-sub-department" required class="mt-1 w-full p-2 border rounded-lg bg-white" onchange="app.populateZones('audit-zone')" disabled></select></label><label class="block text-sm font-medium">Zone<select id="audit-zone" required class="mt-1 w-full p-2 border rounded-lg bg-white" disabled></select></label></div></div>${['Sort','Set in Order','Shine','Standardize','Sustain'].map(stage => { const stageId = stage.toLowerCase().replace(/\s/g, '-'); return `<details class="p-4 border rounded-lg bg-slate-50" open><summary class="font-semibold text-lg cursor-pointer text-slate-700">${stage}</summary><div class="mt-4"><div class="mb-4 text-sm p-3 bg-blue-50 border-l-4 border-blue-400 text-blue-800"><p><strong>Criteria:</strong> ${getAuditCriteria(stage)}</p></div><div class="grid grid-cols-1 md:grid-cols-2 gap-4"><div><label class="block text-sm font-medium text-gray-700 mb-1">Evidence Photo(s)</label><input type="file" name="${stageId}-photo" accept="image/*" required multiple capture="environment" onchange="app.handlePhotoSelection(this, '${stageId}-preview')" class="w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100"><div id="${stageId}-preview" class="mt-2 flex flex-wrap gap-2"></div></div><div><label class="block text-sm font-medium text-gray-700 mb-1">Your Score (1-5)</label><select name="${stageId}-score" required class="w-full p-2 border rounded-lg bg-white"><option value="">Select a score</option><option value="1">1 - Very Poor</option><option value="2">2 - Poor</option><option value="3">3 - Fair</option><option value="4">4 - Good</option><option value="5">5 - Excellent</option></select></div></div><div class="mt-4"><label class="block text-sm font-medium text-gray-700 mb-1">Notes / Findings</label><textarea name="${stageId}-notes" rows="3" required class="w-full p-2 border rounded-lg focus:ring-2 focus:ring-teal-500"></textarea></div></div></details>` }).join('')}<button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white p-3 rounded-lg transition font-semibold">Submit Audit for AI Analysis</button></form></div></div>`, getMemberMenuItems());
+        const renderViewAuditsPage = () => renderLayout(`<div class="p-4 md:p-8"><h2 class="text-3xl font-bold text-slate-800">Audit Reports</h2><p class="text-slate-600 mb-6">Review submitted cross-departmental audits.</p><div id="audits-list" class="space-y-4">${getSkeletonLoader(3)}</div></div>`, getAdminMenuItems());
+        const renderManageResourcesPage = () => renderLayout(`<div class="p-4 md:p-8"><h2 class="text-3xl font-bold text-slate-800">Manage Resources</h2><p class="text-slate-600 mb-6">Upload, categorize, and delete training materials, SOPs, and newsletters.</p><div class="grid grid-cols-1 lg:grid-cols-3 gap-8"><div class="lg:col-span-1 bg-white p-6 rounded-xl shadow-lg"><h3 class="text-xl font-semibold mb-4 text-slate-800">Upload New Resource</h3><form onsubmit="app.submitResource(event)" class="space-y-4"><div><label class="block text-sm font-medium text-gray-700 mb-1">Title</label><input type="text" id="resource-title" placeholder="e.g., SOP-002: Machine Maintenance" class="w-full p-2 border rounded-lg" required></div><div><label class="block text-sm font-medium text-gray-700 mb-1">Category</label><select id="resource-category" class="w-full p-2 border rounded-lg bg-white" required><option>SOP</option><option>Training</option><option>Newsletter</option></select></div><div><label class="block text-sm font-medium text-gray-700 mb-1">File</label><input type="file" id="resource-file" class="w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0" required></div><div><label class="block text-sm font-medium text-gray-700 mb-1">Description</label><textarea id="resource-description" rows="3" placeholder="A brief summary of the document." class="w-full p-2 border rounded-lg" required></textarea></div><button type="submit" class="w-full bg-teal-600 hover:bg-teal-700 text-white p-3 rounded-lg transition font-semibold">Upload Resource</button></form></div><div class="lg:col-span-2"><h3 class="text-xl font-semibold mb-4 text-slate-800">Uploaded Resources</h3><div id="admin-resources-list" class="space-y-4">${getSkeletonLoader(3)}</div></div></div></div>`, getAdminMenuItems());
+        const renderViewResourcesPage = () => renderLayout(`<div class="p-4 md:p-8 max-w-4xl mx-auto"><div class="mb-8 text-center"><h1 class="text-3xl font-bold text-slate-800">Resources Hub</h1><p class="text-slate-600 mt-2">Find all the latest SOPs, training materials, and newsletters.</p></div><div id="member-resources-list" class="space-y-4">${getSkeletonLoader(3)}</div></div>`, getMemberMenuItems());
+
+        const getSkeletonLoader = (count = 3) => Array(count).fill('').map(() => `<div class="bg-gray-200 rounded-md p-4 animate-pulse"><div class="h-4 bg-gray-300 rounded w-3/4"></div><div class="h-4 bg-gray-300 rounded w-1/2 mt-2"></div></div>`).join('');
+        const getErrorState = (message) => `<div class="text-center py-8 px-4"><p class="text-red-500">${message}</p></div>`;
+        const getEmptyState = (message) => `<div class="text-center py-8 px-4"><svg class="mx-auto h-12 w-12 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 13h6m-3-3v6m-9 1V7a2 2 0 012-2h12a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2z"></path></svg><h3 class="mt-2 text-sm font-medium text-gray-900">No Data</h3><p class="mt-1 text-sm text-gray-500">${message}</p></div>`;
+
+        // --- Authentication & User Management ---
+        const handleAuthForm = async (e) => { e.preventDefault(); const f = e.target; const email = f.email.value.trim(), pwd = f.password.value; if (f.dataset.formType === 'register') { const name = f.name.value.trim(), dept = f.department.value, subDept = f['sub-department'].value, ph = f.phone.value.trim(); if (!name || !dept || !subDept) { showMessageBox("Error", "Name, department, and sub-department are required.", "error"); return; } try { showMessageBox("Creating Account...", "Please wait.", "info"); const cred = await createUserWithEmailAndPassword(auth, email, pwd); await setDoc(doc(db, 'users', cred.user.uid), { name, department: dept, subDepartment: subDept, phone: ph, role: 'member', joined: serverTimestamp(), points: 0 }); closeMessageBox(); showMessageBox("Success!", "Account created.", "info"); } catch (error) { closeMessageBox(); showMessageBox("Registration Failed", error.message, "error"); } } else { try { showMessageBox("Signing In...", "Please wait.", "info"); await signInWithEmailAndPassword(auth, email, pwd); closeMessageBox(); } catch (error) { closeMessageBox(); showMessageBox("Login Failed", error.message, "error"); } } };
+        const toggleAuthForm = () => { document.getElementById('login-form').classList.toggle('hidden'); document.getElementById('register-form').classList.toggle('hidden'); const isLogin = !document.getElementById('login-form').classList.contains('hidden'); document.getElementById('auth-form-title').textContent = isLogin ? 'Login to Your Account' : 'Create a New Account'; document.getElementById('toggle-auth-link').innerHTML = isLogin ? 'Need an account? <strong>Register here.</strong>' : 'Already have an account? <strong>Login here.</strong>'; if(!isLogin) { populateDepartmentDropdown('register-department'); } };
+        const logoutUser = async () => { await signOut(auth); navigateTo(pages.LOGIN); };
+        
+        // --- UI Components & Helpers ---
+        const showMessageBox = (title, message, type = 'info') => { closeMessageBox(); const iconColor = type === 'error' ? 'text-red-600' : 'text-teal-600'; const bgColor = type === 'error' ? 'bg-red-50 border-red-200' : 'bg-white'; const html = `<div id="message-modal" class="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 p-4"><div class="${bgColor} rounded-lg p-6 max-w-sm w-full shadow-xl border"><h3 class="font-bold text-lg ${iconColor}">${title}</h3><p class="py-4 text-gray-700">${message}</p><div class="flex justify-end"><button onclick="app.closeMessageBox()" class="bg-teal-600 hover:bg-teal-700 text-white py-2 px-4 rounded-lg transition">OK</button></div></div></div>`; document.body.insertAdjacentHTML('beforeend', html); };
+        const closeMessageBox = () => { const m=document.getElementById('message-modal'); if(m) m.remove(); };
+        const departmentMap = { 'Electrolysis Phase 1': ['Electrolysis Phase 1 AB', 'Electrolysis Phase 1 CD'], 'Electrolysis Phase 2': ['Electrolysis Phase 2 AB', 'Electrolysis Phase 2 CD'], 'Electrolysis Phase 3': ['Electrolysis Phase 3 AB', 'Electrolysis Phase 3 CD'], 'Anode Rodding 1': ['Anode rodding Phase 1 Production', 'Anode rodding Phase 1 Maintenance'], 'Anode Rodding 2': ['Anode rodding Phase 2 Production', 'Anode rodding Phase 2 Maintenance'], 'Anode Rodding General': ['Anode Repair'], 'Electrolysis Support': ['Electrolysis support (CC)', 'Electrolysis support (CDR)', 'Electrolysis support (PTM)'], 'Workshop': ['Transport', 'Workshop', 'Fabrication'], 'Electrolysis General': ['ET General Logistic', 'ET General Maintenance ET1', 'ET General Maintenance ET2', 'ET General Maintenance ET3', 'ET General Sparepart', 'ET General Admin'], 'Fume Treatment & Compressed Air': ['Compressed Air', 'Fume Treatment P1', 'Fume Treatment P2', 'Fume Treatment P3', 'Fume Treatment P1 conveyor', 'Fume Treatment P2 conveyor', 'Fume Treatment P3 conveyor'], 'Power Distribution': ['Power Distribution 1', 'Power Distribution 2 n 3'] };
+        const populateDepartmentDropdown = (elementId, selectedValue = null) => { const selectEl = document.getElementById(elementId); if (!selectEl) return; selectEl.innerHTML = `<option value="">Select Department</option>` + Object.keys(departmentMap).map(dept => `<option value="${dept}" ${selectedValue === dept ? 'selected' : ''}>${dept}</option>`).join(''); };
+        const updateSubDepartments = (selectedDept, subDeptElementId, selectedSubValue = null) => { const subDeptSelect = document.getElementById(subDeptElementId); if (!subDeptSelect) return; subDeptSelect.innerHTML = ''; subDeptSelect.disabled = true; if (selectedDept && departmentMap[selectedDept]) { const subDepts = departmentMap[selectedDept]; subDeptSelect.innerHTML = `<option value="">Select Sub-Department</option>` + subDepts.map(sd => `<option value="${sd}" ${selectedSubValue === sd ? 'selected' : ''}>${sd}</option>`).join(''); subDeptSelect.disabled = false; } else { subDeptSelect.innerHTML = '<option value="">Select Department First</option>'; } };
+        const populateZones = (zoneElementId, reset = false) => { const zoneSelect = document.getElementById(zoneElementId); if (!zoneSelect) return; if(reset) { zoneSelect.innerHTML = '<option value="">Select Sub-Dept First</option>'; zoneSelect.disabled = true; return; } zoneSelect.innerHTML = '<option value="">Select Zone</option>'; for (let i = 1; i <= 10; i++) { zoneSelect.innerHTML += `<option value="Zone ${i}">Zone ${i}</option>`; } zoneSelect.disabled = false; };
+        const showConfirmationModal = (message, onConfirm) => { closeMessageBox(); const modalHtml = `<div id="message-modal" class="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 p-4"><div class="bg-white rounded-lg p-6 max-w-sm w-full shadow-xl"><h3 class="font-bold text-lg text-slate-800">Please Confirm</h3><p class="py-4 text-gray-700">${message}</p><div class="flex space-x-4"><button id="confirm-cancel-btn" class="flex-1 bg-gray-300 hover:bg-gray-400 text-gray-800 p-2 rounded-lg transition">Cancel</button><button id="confirm-ok-btn" class="flex-1 bg-red-500 hover:bg-red-600 text-white p-2 rounded-lg transition">Confirm</button></div></div></div>`; document.body.insertAdjacentHTML('beforeend', modalHtml); document.getElementById('confirm-ok-btn').onclick = () => { onConfirm(); closeMessageBox(); }; document.getElementById('confirm-cancel-btn').onclick = () => closeMessageBox(); };
+        const toggleSidebar = () => document.getElementById('sidebar').classList.toggle('-translate-x-full');
+
+        // --- Core Functionality (Uploads, AI Calls, Data Fetching) ---
+        const uploadFile = async (file, path) => {
+            if (!isAuthReady || !userId) throw new Error("Authentication not ready. Cannot upload.");
+            const storageRef = ref(storage, `${path}/${userId}_${Date.now()}_${file.name}`);
+            const snapshot = await uploadBytes(storageRef, file);
+            return { url: await getDownloadURL(snapshot.ref), path: snapshot.ref.fullPath };
+        };
+        
+        const callWeekly5SAiFunction = async (notes, photos) => {
+            if (!apiKey || apiKey === "PASTE_YOUR_GOOGLE_AI_API_KEY_HERE") throw new Error("AI API Key is not configured.");
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-pro-vision:generateContent?key=${apiKey}`;
+            const prompt = `As a master 5S analyst, evaluate a comprehensive weekly 5S report. For each of the 5 stages (Sort, Set in Order, Shine, Standardize, Sustain), I will provide a 'before' photo, an 'after' photo, and the user's notes describing the improvement. Your task is to: 1. Individually score each of the 5 stages from 0 to 10. 2. Provide a concise one-sentence justification for each stage's score. 3. Calculate an overall report score (average of the 5 stages). 4. Write a brief, one-paragraph overall summary with a key positive reinforcement and one constructive recommendation. Return your response ONLY as a structured JSON object.`;
+            const parts = [{ text: prompt }];
+            for (const stage of ['Sort', 'Set in Order', 'Shine', 'Standardize', 'Sustain']) {
+                parts.push({ text: `${stage} Before:` }, { inlineData: { mimeType: "image/jpeg", data: photos[stage].before } });
+                parts.push({ text: `${stage} After:` }, { inlineData: { mimeType: "image/jpeg", data: photos[stage].after } });
+            }
+            const payload = { contents: [{ parts }], generationConfig: { responseMimeType: "application/json" } };
+            const response = await fetch(apiUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+            if (!response.ok) throw new Error(`AI API call failed: ${response.statusText}`);
+            const result = await response.json();
+            const jsonText = result.candidates[0].content.parts[0].text;
+            return JSON.parse(jsonText.replace(/```json\n?|```/g, ''));
+        };
+
+        const callAiAuditFunction = async (notes, photos, memberScores) => {
+            if (!apiKey || apiKey === "PASTE_YOUR_GOOGLE_AI_API_KEY_HERE") throw new Error("AI API Key is not configured.");
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-pro-vision:generateContent?key=${apiKey}`;
+            const prompt = `As a master 5S auditor, analyze a comprehensive 5S audit. For each of the 5 stages, I will provide evidence photo(s), the auditor's notes, and the auditor's own score (1-5). Your task is to provide an objective AI score. Your Task: 1. Objectively score each of the 5 stages on a 1-5 scale based SOLELY on the provided photos, notes, and the official criteria. Ignore the auditor's own score during your assessment. 2. Provide a one-sentence justification for your AI score for each stage. 3. Calculate an overall audit score (average of your 5 AI scores). 4. Write a brief, one-paragraph overall summary. Return your response ONLY as a structured JSON object.`;
+            const parts = [{ text: prompt }];
+            for (const stage of ['Sort', 'Set in Order', 'Shine', 'Standardize', 'Sustain']) {
+                parts.push({ text: `${stage} Photos:` });
+                photos[stage].forEach(b64 => parts.push({ inlineData: { mimeType: "image/jpeg", data: b64 } }));
+            }
+            const payload = { contents: [{ parts }], generationConfig: { responseMimeType: "application/json" } };
+            const response = await fetch(apiUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+            if (!response.ok) throw new Error(`AI API call failed: ${response.statusText}`);
+            const result = await response.json();
+            const jsonText = result.candidates[0].content.parts[0].text;
+            return JSON.parse(jsonText.replace(/```json\n?|```/g, ''));
+        };
+
+        const submit5SActivity = async (e) => {
+            e.preventDefault();
+            if (!isAuthReady || !userId) { showMessageBox("Authentication Error", "Please wait for the app to initialize.", "error"); return; }
+            const form = e.target;
+            const submitButton = form.querySelector('button[type="submit"]');
+            submitButton.disabled = true;
+            submitButton.textContent = 'Submitting...';
+            
+            try {
+                const stages = ['Sort', 'Set in Order', 'Shine', 'Standardize', 'Sustain'];
+                const toBase64 = file => new Promise((resolve, reject) => { const reader = new FileReader(); reader.readAsDataURL(file); reader.onload = () => resolve(reader.result.split(',')[1]); reader.onerror = error => reject(error); });
+                
+                const activityData = { photos: {}, notes: {} };
+                let filesToUpload = [];
+                for (const stage of stages) {
+                    const stageId = stage.toLowerCase().replace(/\s/g, '-');
+                    const beforeFile = form[`${stageId}-before-photo`].files[0];
+                    const afterFile = form[`${stageId}-after-photo`].files[0];
+                    if (!beforeFile || !afterFile) throw new Error(`Missing photos for ${stage}`);
+                    
+                    const [beforeB64, afterB64] = await Promise.all([toBase64(beforeFile), toBase64(afterFile)]);
+                    activityData.photos[stage] = { before: beforeB64, after: afterB64 };
+                    activityData.notes[stage] = form[`${stageId}-notes`].value;
+                    filesToUpload.push({ file: beforeFile, name: `${stageId}-before` }, { file: afterFile, name: `${stageId}-after` });
+                }
+                
+                const photoUrls = {};
+                const uploadPromises = filesToUpload.map(item => uploadFile(item.file, '5s_reports').then(({url}) => photoUrls[item.name] = url));
+                await Promise.all(uploadPromises);
+                
+                const aiResult = await callWeekly5SAiFunction(activityData.notes, activityData.photos);
+
+                const stageResults = aiResult.stageBreakdown.map(s => ({ stage: s.stage, notes: activityData.notes[s.stage], beforePhotoUrl: photoUrls[`${s.stage.toLowerCase().replace(/\s/g, '-')}-before`], afterPhotoUrl: photoUrls[`${s.stage.toLowerCase().replace(/\s/g, '-')}-after`], score: s.score, justification: s.justification }));
+
+                await addDoc(collection(db, 'activities'), { userId, userName: displayName, userDepartment, status: 'Pending', submittedAt: serverTimestamp(), overallScore: aiResult.overallScore, overallSummary: aiResult.overallSummary, stageResults });
+                
+                showMessageBox("Success!", "Weekly report submitted for review.", "info");
+                setTimeout(() => { closeMessageBox(); navigateTo(pages.MEMBER_DASHBOARD); }, 2000);
+
+            } catch (error) {
+                showMessageBox("Submission Failed", `An error occurred: ${error.message}`, "error");
+            } finally {
+                submitButton.disabled = false;
+                submitButton.textContent = 'Submit Report for AI Scoring';
+            }
+        };
+
+        const submitAudit = async (event) => {
+            event.preventDefault();
+            if (!isAuthReady || !userId) { showMessageBox("Authentication Error", "Please wait for the app to initialize.", "error"); return; }
+            const form = event.target;
+            const submitButton = form.querySelector('button[type="submit"]');
+            submitButton.disabled = true;
+            submitButton.textContent = 'Submitting...';
+            
+            try {
+                const auditedDepartment = form.querySelector('#audit-department').value;
+                const auditedSubDepartment = form.querySelector('#audit-sub-department').value;
+                const auditedZone = form.querySelector('#audit-zone').value;
+
+                if (!auditedDepartment || !auditedSubDepartment || !auditedZone) throw new Error("Department, Sub-Department, and Zone are required.");
+
+                const stages = ['Sort', 'Set in Order', 'Shine', 'Standardize', 'Sustain'];
+                const toBase64 = file => new Promise((resolve, reject) => { const reader = new FileReader(); reader.readAsDataURL(file); reader.onload = () => resolve(reader.result.split(',')[1]); reader.onerror = error => reject(error); });
+                
+                const auditData = { photos: {}, notes: {}, memberScores: {} };
+                let filesToUpload = [];
+                for (const stage of stages) {
+                    const slug = stage.toLowerCase().replace(' ', '-');
+                    const photoFiles = Array.from(form[`${slug}-photo`].files);
+                    if (photoFiles.length === 0) throw new Error(`Missing photos for ${stage}`);
+
+                    const b64s = await Promise.all(photoFiles.map(toBase64));
+                    auditData.photos[stage] = b64s;
+                    auditData.notes[stage] = form[`${slug}-notes`].value;
+                    auditData.memberScores[stage] = parseInt(form[`${slug}-score`].value, 10);
+                    filesToUpload.push(...photoFiles.map((file, i) => ({ file, name: `${slug}-${i}` })));
+                }
+
+                const photoUrls = {};
+                await Promise.all(filesToUpload.map(item => uploadFile(item.file, 'audit_photos').then(({url}) => photoUrls[item.name] = url)));
+                
+                const aiResult = await callAiAuditFunction(auditData.notes, auditData.photos, auditData.memberScores);
+                
+                const stageResults = aiResult.stageBreakdown.map(s => { const slug = s.stage.toLowerCase().replace(' ', '-'); const photoKeys = Object.keys(photoUrls).filter(k => k.startsWith(slug)); return { stage: s.stage, notes: auditData.notes[s.stage], photoUrls: photoKeys.map(k => photoUrls[k]), aiScore: s.aiScore, memberScore: s.memberScore, justification: s.justification }; });
+                const overallMemberScore = Object.values(auditData.memberScores).reduce((a,b)=>a+b,0) / stages.length;
+
+                await addDoc(collection(db, 'audits'), { auditorId: userId, auditorName: displayName, auditedDepartment, auditedSubDepartment, auditedZone, overallAiScore: aiResult.overallScore, overallMemberScore: overallMemberScore, overallSummary: aiResult.overallSummary, stageResults, status: 'Pending Review', createdAt: serverTimestamp() });
+
+                showMessageBox("Success!", "Audit submitted for review.", "info");
+                setTimeout(() => { closeMessageBox(); navigateTo(pages.MEMBER_DASHBOARD); }, 2000);
+            } catch (error) {
+                showMessageBox("Audit Failed", `An error occurred: ${error.message}`, "error");
+            } finally {
+                submitButton.disabled = false;
+                submitButton.textContent = 'Submit Audit for AI Analysis';
+            }
+        };
+
+        const populateProfileForm = async () => { if (!userId) return; const userDoc = await getDoc(doc(db, 'users', userId)); if (userDoc.exists()) { const user = userDoc.data(); document.getElementById('profile-name').value = user.name || ''; document.getElementById('profile-phone').value = user.phone || ''; populateDepartmentDropdown('profile-department', user.department); updateSubDepartments(user.department, 'profile-sub-department', user.subDepartment); } };
+        const updateMyProfile = async (e) => { e.preventDefault(); const name = document.getElementById('profile-name').value; const department = document.getElementById('profile-department').value; const subDepartment = document.getElementById('profile-sub-department').value; const phone = document.getElementById('profile-phone').value; try { await updateDoc(doc(db, 'users', userId), { name, department, subDepartment, phone }); showMessageBox("Success", "Profile updated successfully.", "info"); } catch (error) { showMessageBox("Error", `Could not update profile: ${error.message}`, "error"); } };
+        const fetchAndDisplayLeaderboard = async () => { /* ... */ };
+        const fetchAndDisplayAllUsers = async () => { /* ... */ };
+        const updateUserRole = async (uid, newRole) => { /* ... */ };
+        const removeUser = (uid) => { /* ... */ };
+        const deleteContent = (collectionName, docId, refreshFunction) => { showConfirmationModal("Are you sure?", async () => { await deleteDoc(doc(db, collectionName, docId)); if (refreshFunction) refreshFunction(); }); };
+        const fetchAndPopulateUsersForTask = async () => { /* ... */ };
+        const submitTaskAssignment = async (e) => { /* ... */ };
+        const submitTaskCompletion = async (e) => { /* ... */ };
+        const approveTask = async (taskId, taskAuthorId) => { /* ... */ };
+        const rejectTaskForRework = async (taskId, assigneId) => { /* ... */ };
+        const fetchAndDisplayTasks = async () => { /* ... */ };
+        const showTaskCompletionModal = (taskId) => { /* ... */ };
+        const hideTaskCompletionModal = () => document.getElementById('task-completion-modal')?.remove();
+        const submitEvent = async (e) => { e.preventDefault(); const form = e.target; const title = form.querySelector('#event-title').value; const category = form.querySelector('#event-category').value; const date = form.querySelector('#event-date').value; const details = form.querySelector('#event-details').value; try { const eventDateTime = new Date(`${date}T00:00:00`); const eventDocRef = await addDoc(collection(db, 'events'), { title, category, eventDate: eventDateTime, details, createdBy: displayName, createdAt: serverTimestamp(), attendees: [] }); const eventId = eventDocRef.id; const qrCodeData = `5S_EVENT:${eventId}`; const qrCodeUrl = await QRCode.toDataURL(qrCodeData); await updateDoc(eventDocRef, { qrCodeUrl, firestoreId: eventId }); showMessageBox("Success", "Event created successfully.", "info"); form.reset(); fetchAndDisplayAdminEvents(); } catch(e) { console.error(e); showMessageBox("Error", "Could not create event.", "error"); } };
+        const fetchAndDisplayAdminEvents = async () => { /* ... */ };
+        const fetchAndDisplayAgendaEvents = async () => { /* ... */ };
+        const showScanner = () => { /* ... */ };
+        const hideScanner = () => { if (videoStream) { videoStream.getTracks().forEach(track => track.stop()); videoStream = null; } document.getElementById('scanner-container')?.classList.add('hidden'); };
+        const markAttendance = async (eventId) => { try { const eventRef = doc(db, 'events', eventId); const eventDoc = await getDoc(eventRef); if (!eventDoc.exists()) throw new Error("Event not found."); const attendees = eventDoc.data().attendees || []; if (attendees.includes(userId)) { showMessageBox("Info", "You are already marked as attended for this event.", "info"); return; } await updateDoc(eventRef, { attendees: [...attendees, userId] }); await updateDoc(doc(db, 'users', userId), { points: increment(2) }); await createNotification(userId, `Attendance marked for "${eventDoc.data().title}". You earned 2 points.`); showMessageBox("Success", "Attendance marked successfully! You earned 2 points.", "info"); } catch (error) { showMessageBox("Error", `Could not mark attendance: ${error.message}`, "error"); } };
+        const fetchAndDisplayVisitorAnnouncements = async () => { /* ... */ };
+        const fetchAndDisplayVisitorEvents = async () => { /* ... */ };
+        const fetchPendingSubmissions = async () => { /* ... */ };
+        const fetchApprovedSubmissions = async () => { /* ... */ };
+        const fetchPendingTasksAdmin = async () => { /* ... */ };
+        const fetchApprovedTasksAdmin = async () => { /* ... */ };
+        const fetchAndDisplayMemberActivities = async () => { /* ... */ };
+        const fetchRecentlyAssignedTasks = async () => { /* ... */ };
+        const fetchAndDisplayDashboardEvents = async () => { const listEl = document.getElementById('dashboard-events-list'); if (!listEl) return; listEl.innerHTML = getSkeletonLoader(1); try { const q = query(collection(db, 'events'), where('eventDate', '>=', new Date()), orderBy('eventDate', 'asc'), limit(3)); const snapshot = await getDocs(q); if (snapshot.empty) { listEl.innerHTML = getEmptyState('No upcoming events.'); return; } listEl.innerHTML = snapshot.docs.map(doc => { const event = doc.data(); return `<div class="p-2 border-b border-slate-100"><p class="font-semibold text-sm">${event.title}</p><p class="text-xs text-gray-500">${new Date(event.eventDate.seconds * 1000).toLocaleDateString()}</p></div>`; }).join(''); } catch (e) { listEl.innerHTML = getErrorState("Could not load events."); } };
+        const fetchDepartmentsForAudit = async () => { const selectEl = document.getElementById('audit-department'); if(!selectEl) return; selectEl.innerHTML = `<option value="">Select Department</option>` + Object.keys(departmentMap).filter(dept => dept !== userDepartment).map(dept => `<option value="${dept}">${dept}</option>`).join(''); };
+        const fetchAndDisplayAudits = async () => { /* ... */ };
+        const approveAudit = async (auditId, auditorId) => { /* ... */ };
+        const createNotification = async (targetUserId, message) => { if (!targetUserId || !message) return; try { await addDoc(collection(db, 'notifications'), { userId: targetUserId, message, isRead: false, createdAt: serverTimestamp() }); } catch (error) { console.error("Error creating notification:", error); } };
+        const listenForNotifications = () => { if (notificationUnsubscribe) notificationUnsubscribe(); const q = query(collection(db, 'notifications'), where('userId', '==', userId), orderBy('createdAt', 'desc')); notificationUnsubscribe = onSnapshot(q, (snapshot) => { const unreadCount = snapshot.docs.filter(doc => !doc.data().isRead).length; renderNotificationBell(unreadCount); }); };
+        const renderNotificationBell = (count) => { const bellEl = document.getElementById('notification-bell'); if(!bellEl) return; bellEl.innerHTML = `<a href="#${pages.NOTIFICATIONS}" class="relative block"><svg class="w-6 h-6 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6 6 0 10-12 0v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"></path></svg>${count > 0 ? `<span class="absolute -top-1 -right-1 flex h-4 w-4"><span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span><span class="relative inline-flex rounded-full h-4 w-4 bg-red-500 text-white text-xs items-center justify-center">${count}</span></span>` : ''}</a>`; };
+        const submitAnnouncement = async (e) => { e.preventDefault(); const form = e.target; const title = form.querySelector('#announcement-title').value; const content = form.querySelector('#announcement-content').value; if (!title.trim() || !content.trim()) { showMessageBox("Error", "Title and content cannot be empty.", "error"); return; } try { await addDoc(collection(db, 'announcements'), { title, content, author: displayName, createdAt: serverTimestamp() }); showMessageBox("Success", "Announcement posted.", "info"); form.reset(); fetchAndDisplayAdminAnnouncements(); } catch (error) { showMessageBox("Error", `Could not post announcement: ${error.message}`, "error"); } };
+        const fetchAndDisplayAdminAnnouncements = async () => { const listEl = document.getElementById('all-announcements-list'); if (!listEl) return; listEl.innerHTML = getSkeletonLoader(3); try { const q = query(collection(db, 'announcements'), orderBy('createdAt', 'desc')); const snapshot = await getDocs(q); if (snapshot.empty) { listEl.innerHTML = getEmptyState('No announcements have been posted yet.'); return; } listEl.innerHTML = snapshot.docs.map(doc => { const item = doc.data(); const postDate = item.createdAt?.toDate().toLocaleDateString() || 'N/A'; return `<div class="p-4 border rounded-lg bg-slate-50 flex justify-between items-start"><div><h4 class="font-bold">${item.title}</h4><p class="text-sm mt-1">${item.content}</p><p class="text-xs text-gray-500 mt-2">Posted by ${item.author} on ${postDate}</p></div><button onclick="app.deleteContent('announcements', '${doc.id}', app.fetchAndDisplayAdminAnnouncements)" class="text-red-500 hover:text-red-700 font-semibold text-sm">Delete</button></div>`; }).join(''); } catch (e) { console.error("Error fetching announcements:", e); listEl.innerHTML = `<p class="text-red-500">Could not load announcements.</p>`; } };
+        const fetchAndDisplayMemberAnnouncements = async () => { const listEl = document.getElementById('member-announcements-list'); if (!listEl) return; listEl.innerHTML = getSkeletonLoader(1); try { const q = query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(2)); const snapshot = await getDocs(q); if (snapshot.empty) { listEl.innerHTML = getEmptyState('No new announcements.'); return; } listEl.innerHTML = snapshot.docs.map(doc => { const item = doc.data(); const postDate = item.createdAt?.toDate().toLocaleDateString() || 'N/A'; return `<div class="p-4 border-b border-slate-100"><div><h4 class="font-bold">${item.title}</h4><p class="text-sm mt-1">${item.content}</p><p class="text-xs text-gray-500 mt-2">Posted on ${postDate}</p></div></div>`; }).join(''); } catch (e) { console.error("Error fetching announcements:", e); listEl.innerHTML = `<p class="text-red-500">Could not load announcements.</p>`; } };
+        const fetchAndDisplayDashboardAnnouncements = async () => { const listEl = document.getElementById('admin-announcements-list'); if (!listEl) return; listEl.innerHTML = getSkeletonLoader(2); try { const q = query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(3)); const snapshot = await getDocs(q); if (snapshot.empty) { listEl.innerHTML = getEmptyState('No announcements have been posted yet.'); return; } listEl.innerHTML = snapshot.docs.map(doc => { const item = doc.data(); const postDate = item.createdAt?.toDate().toLocaleDateString() || 'N/A'; return `<div class="p-4 border rounded-lg bg-slate-50"><div><h4 class="font-bold">${item.title}</h4><p class="text-sm mt-1">${item.content}</p><p class="text-xs text-gray-500 mt-2">Posted by ${item.author} on ${postDate}</p></div></div>`; }).join(''); } catch (e) { console.error("Error fetching announcements:", e); listEl.innerHTML = `<p class="text-red-500">Could not load announcements.</p>`; } };
+        const getAuditCriteria = (stage) => { const criteria = { 'Sort': 'Unneeded materials, unused equipment, nothing on floor.', 'Set in Order': 'Location indicators, everything has a place, quantity indicators, clear markings, functional tool arrangement.', 'Shine': 'Clean floors/machines, cleaning checklist followed, clear responsibilities, habitual cleanliness.', 'Standardize': 'Past audits acted upon, clear procedures, One Point Lessons used, first 3S maintained.', 'Sustain': 'Adequate training, correct tool storage, stock controls adhered to, procedures regularly reviewed, activity boards used.' }; return criteria[stage] || 'No specific criteria listed.'; };
+        const handlePhotoSelection = (inputElement, previewContainerId) => { const previewContainer = document.getElementById(previewContainerId); if (!previewContainer) return; const files = Array.from(inputElement.files); previewContainer.innerHTML = ''; files.forEach((file, index) => { const reader = new FileReader(); reader.onload = (e) => { const div = document.createElement('div'); div.className = 'relative w-24 h-24'; div.innerHTML = `<img src="${e.target.result}" class="w-full h-full object-cover rounded-md shadow"><button type="button" class="absolute top-0 right-0 -mt-2 -mr-2 bg-red-500 text-white rounded-full p-1 text-xs leading-none" style="width: 20px; height: 20px; display: flex; align-items: center; justify-content: center;">&times;</button>`; div.querySelector('button').onclick = () => { const dt = new DataTransfer(); const currentFiles = Array.from(inputElement.files); currentFiles.splice(index, 1); currentFiles.forEach(f => dt.items.add(f)); inputElement.files = dt.files; handlePhotoSelection(inputElement, previewContainerId); }; previewContainer.appendChild(div); }; reader.readAsDataURL(file); }); };
+        const generateAiWeeklyReport = () => showMessageBox("Feature Coming Soon", "AI-powered weekly summaries will be available in a future update.", "info");
+        const generateAiHotspotReport = () => showMessageBox("Feature Coming Soon", "AI-powered hotspot analysis will be available in a future update.", "info");
+        const printReport = () => window.print();
+        const downloadReport = () => showMessageBox("Feature Coming Soon", "Report downloads will be available in a future update.", "info");
+        const fetchAndDisplayDepartmentPerformance = async () => { /* ... */ };
+        const showDepartmentDrilldown = async (departmentName) => { /* ... */ };
+        const hideDepartmentDrilldown = () => { const modal = document.getElementById('department-drilldown-modal'); if(modal) { modal.classList.add('modal-leave'); setTimeout(() => modal.classList.add('hidden'), 300); } };
+        const submitResource = async (e) => { e.preventDefault(); const title = document.getElementById('resource-title').value; const category = document.getElementById('resource-category').value; const description = document.getElementById('resource-description').value; const file = document.getElementById('resource-file').files[0]; if (!title || !category || !description || !file) { showMessageBox("Error", "All fields are required.", "error"); return; } try { showMessageBox("Uploading...", "Please wait.", "info"); const { url, path } = await uploadFile(file, 'resources'); await addDoc(collection(db, 'resources'), { title, category, description, fileUrl: url, filePath: path, fileName: file.name, uploadedBy: displayName, createdAt: serverTimestamp() }); closeMessageBox(); showMessageBox("Success", "Resource uploaded.", "info"); e.target.reset(); fetchAndDisplayAdminResources(); } catch (error) { showMessageBox("Error", `Upload failed: ${error.message}`, "error"); }};
+        const deleteResource = async (docId, filePath) => { showConfirmationModal("Are you sure you want to delete this resource?", async () => { try { await deleteObject(ref(storage, filePath)); await deleteDoc(doc(db, 'resources', docId)); showMessageBox("Success", "Resource deleted.", "info"); fetchAndDisplayAdminResources(); } catch (error) { showMessageBox("Error", `Could not delete resource: ${error.message}`, "error"); } }); };
+        const fetchAndDisplayAdminResources = async () => { const listEl = document.getElementById('admin-resources-list'); if (!listEl) return; listEl.innerHTML = getSkeletonLoader(3); try { const q = query(collection(db, 'resources'), orderBy('createdAt', 'desc')); const snapshot = await getDocs(q); if (snapshot.empty) { listEl.innerHTML = getEmptyState("No resources uploaded yet."); return; } listEl.innerHTML = snapshot.docs.map(doc => { const res = doc.data(); return `<div class="bg-slate-50 p-4 rounded-lg flex items-center justify-between"><div><p class="font-semibold">${res.title}</p><p class="text-sm text-gray-500">${res.description}</p></div><button onclick="app.deleteResource('${doc.id}', '${res.filePath}')" class="bg-red-100 text-red-700 hover:bg-red-200 text-sm font-semibold py-2 px-3 rounded-lg transition">Delete</button></div>`; }).join(''); } catch (error) { listEl.innerHTML = getErrorState("Could not load resources."); } };
+        const fetchAndDisplayMemberResources = async () => { const listEl = document.getElementById('member-resources-list'); if (!listEl) return; listEl.innerHTML = getSkeletonLoader(3); try { const q = query(collection(db, 'resources'), orderBy('createdAt', 'desc')); const snapshot = await getDocs(q); if (snapshot.empty) { listEl.innerHTML = getEmptyState("No resources are available yet."); return; } const grouped = snapshot.docs.reduce((acc, doc) => { const res = { id: doc.id, ...doc.data() }; (acc[res.category] = acc[res.category] || []).push(res); return acc; }, {}); listEl.innerHTML = Object.entries(grouped).map(([category, items]) => `<details class="bg-white rounded-xl shadow-lg" open><summary class="p-4 font-semibold text-lg cursor-pointer text-slate-800 hover:bg-slate-50 rounded-t-xl">${category}s (${items.length})</summary><div class="p-4 border-t border-slate-200 space-y-3">${items.map(res => `<div class="bg-slate-50 p-4 rounded-lg flex items-center justify-between"><div><p class="font-semibold text-slate-800">${res.title}</p><p class="text-sm text-slate-500">${res.description}</p></div><a href="${res.fileUrl}" target="_blank" class="bg-blue-100 text-blue-700 hover:bg-blue-200 text-sm font-semibold py-2 px-4 rounded-lg transition no-underline flex-shrink-0">Download</a></div>`).join('')}</div></details>`).join(''); } catch (error) { listEl.innerHTML = getErrorState("Could not load resources."); } };
+        const fetchAndDisplayNotifications = async () => { const listEl = document.getElementById('notifications-list'); if (!listEl || !userId) return; listEl.innerHTML = getSkeletonLoader(3); try { const q = query(collection(db, 'notifications'), where('userId', '==', userId), orderBy('createdAt', 'desc')); const snapshot = await getDocs(q); if(snapshot.empty){ listEl.innerHTML = getEmptyState("You have no notifications."); return; } const batch = writeBatch(db); snapshot.docs.forEach(doc => { if(!doc.data().isRead) batch.update(doc.ref, { isRead: true }); }); await batch.commit(); listEl.innerHTML = snapshot.docs.map(doc => { const n = doc.data(); return `<div class="p-4 bg-white rounded-lg shadow-sm flex justify-between items-center"><p>${n.message}</p><p class="text-xs text-gray-400">${new Date(n.createdAt.seconds * 1000).toLocaleString()}</p></div>`; }).join(''); } catch (error) { listEl.innerHTML = getErrorState("Could not load notifications."); } };
+        const fetchAndDisplayVisitorLeaderboard = async () => { const listEl = document.getElementById('visitor-leaderboard-list'); if (!listEl) return; listEl.innerHTML = getSkeletonLoader(5); try { const q = query(collection(db, 'users'), where('role', '==', 'member'), orderBy('points', 'desc'), limit(5)); const snapshot = await getDocs(q); if (snapshot.empty) { listEl.innerHTML = getEmptyState("Leaderboard is empty."); return; } listEl.innerHTML = snapshot.docs.map((doc, i) => { const user = doc.data(); return `<div class="flex items-center justify-between text-sm"><div class="flex items-center"><span class="font-bold w-6">${i + 1}.</span><p>${user.name}</p></div><p class="font-bold text-teal-600">${user.points || 0} pts</p></div>`; }).join(''); } catch (e) { listEl.innerHTML = getErrorState("Could not load leaderboard."); } };
+
+        // --- Global Exports ---
+        window.app = {
+            navigateTo, logoutUser, handleAuthForm, toggleAuthForm, submit5SActivity, submitAnnouncement,
+            closeMessageBox, toggleSidebar, updateMyProfile, populateProfileForm, updateSubDepartments, populateZones,
+            submitTaskAssignment, approveTask, rejectTaskForRework, showTaskCompletionModal, hideTaskCompletionModal, submitTaskCompletion,
+            submitEvent, showScanner, hideScanner, markAttendance,
+            approveAudit,
+            createNotification, getAuditCriteria, handlePhotoSelection,
+            fetchAndDisplayAllUsers, updateUserRole, removeUser, deleteContent,
+            generateAiWeeklyReport, generateAiHotspotReport, printReport, downloadReport,
+            fetchAndDisplayMemberActivities, fetchPendingTasksAdmin, fetchApprovedTasksAdmin, 
+            fetchPendingSubmissions, fetchApprovedSubmissions, fetchRecentlyAssignedTasks, fetchAndDisplayVisitorAnnouncements, fetchAndDisplayVisitorEvents,
+            fetchAndDisplayDashboardEvents, showDepartmentDrilldown, hideDepartmentDrilldown,
+            submitAudit, fetchDepartmentsForAudit, fetchAndDisplayAudits,
+            // New Resource functions
+            submitResource, deleteResource, fetchAndDisplayAdminAnnouncements, fetchAndDisplayMemberAnnouncements,
+            fetchAndDisplayAdminResources, fetchAndDisplayMemberResources, fetchAndDisplayNotifications, fetchAndDisplayLeaderboard,
+            fetchAndDisplayVisitorLeaderboard
+        };
+
+        document.addEventListener('DOMContentLoaded', initApp);
+    </script>
+<footer class="bg-teal-600 p-3 text-center text-white text-sm flex items-center justify-center gap-2">
+  <img src="favicon.png" alt="logo" class="h-6 w-6 rounded-full">
+  <span>This app is made by Pyai Phyo Wai and Powered by AI.</span>
+</footer>
+</body>
+</html>
+
